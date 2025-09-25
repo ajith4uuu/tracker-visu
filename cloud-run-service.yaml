@@ -1,0 +1,145 @@
+# Cloud Run Service Configuration
+# Deploy with: gcloud run services replace service.yaml
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: progress-tracker-v2
+  labels:
+    app: progress-tracker
+    version: "2.0.0"
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        # Maximum number of instances
+        autoscaling.knative.dev/maxScale: "100"
+        # Minimum number of instances
+        autoscaling.knative.dev/minScale: "1"
+        # CPU allocation
+        run.googleapis.com/cpu-throttling: "false"
+        # Session affinity
+        run.googleapis.com/sessionAffinity: "true"
+    spec:
+      # Service account with BigQuery permissions
+      serviceAccountName: progress-tracker-sa@PROJECT_ID.iam.gserviceaccount.com
+      
+      # Container configuration
+      containers:
+        # Backend container
+        - name: backend
+          image: gcr.io/PROJECT_ID/progress-tracker-backend:latest
+          ports:
+            - containerPort: 8080
+              name: http1
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "8080"
+            - name: GCP_PROJECT_ID
+              value: "PROJECT_ID"
+            - name: BQ_DATASET_ID
+              value: "progress_tracker"
+            - name: REDIS_URL
+              value: "redis://REDIS_HOST:6379"
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: progress-tracker-secrets
+                  key: jwt-secret
+            - name: MAIL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: progress-tracker-secrets
+                  key: mail-username
+            - name: MAIL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: progress-tracker-secrets
+                  key: mail-password
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: progress-tracker-secrets
+                  key: gemini-api-key
+          resources:
+            limits:
+              cpu: "4"
+              memory: "4Gi"
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 0
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 30
+      
+      # Timeout configuration
+      timeoutSeconds: 300
+      
+      # Concurrency configuration
+      containerConcurrency: 1000
+  
+  # Traffic configuration
+  traffic:
+    - percent: 100
+      latestRevision: true
+
+---
+# Frontend Service (separate deployment)
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: progress-tracker-frontend
+  labels:
+    app: progress-tracker
+    component: frontend
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/maxScale: "50"
+        autoscaling.knative.dev/minScale: "1"
+    spec:
+      containers:
+        - name: frontend
+          image: gcr.io/PROJECT_ID/progress-tracker-frontend:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: REACT_APP_API_URL
+              value: "https://progress-tracker-v2-PROJECT_ID.a.run.app/api"
+          resources:
+            limits:
+              cpu: "2"
+              memory: "1Gi"
+            requests:
+              cpu: "1"
+              memory: "512Mi"
+  traffic:
+    - percent: 100
+      latestRevision: true
